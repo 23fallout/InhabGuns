@@ -14,8 +14,10 @@ namespace InhabGuns
 
         public static float PendingHeal;
         public static float LastHitTime;
-        public float RegenDelay = 8f;
-        public float RegenPerSecond = 10f;
+       // public float RegenDelay = 8f;
+        //public float RegenPerSecond = 10f;
+
+        private float _lastHealth = 100f;
 
         private void Awake()
         {
@@ -26,27 +28,19 @@ namespace InhabGuns
         private void Start()
         {
             string clipPath = System.IO.Path.Combine(ModHelper.Manifest.ModFolderPath, "fire.wav");
-            ModHelper.Console.WriteLine("looking for " + clipPath + ", exists: " + System.IO.File.Exists(clipPath));
 
             try
             {
                 FireClip = ModHelper.Assets.GetAudio("fire.wav");
-                ModHelper.Console.WriteLine("fire.wav loaded, length " + FireClip.length);
             }
             catch (System.Exception e)
             {
-                ModHelper.Console.WriteLine("fire.wav failed: " + e.Message);
             }
         }
 
         private void Update()
         {
-            if (PendingHeal <= 0f || Time.time - LastHitTime < RegenDelay)
-            {
-                return;
-            }
-
-            if (Locator.GetPlayerBody() == null || PlayerState.IsDead())
+            if (Locator.GetPlayerBody() == null)
             {
                 return;
             }
@@ -57,10 +51,13 @@ namespace InhabGuns
                 return;
             }
 
-            float step = Mathf.Min(PendingHeal, RegenPerSecond * Time.deltaTime);
-            Traverse healthField = Traverse.Create(resources).Field("_currentHealth");
-            healthField.SetValue(Mathf.Min(healthField.GetValue<float>() + step, 100f));
-            PendingHeal -= step;
+            float health = Traverse.Create(resources).Field("_currentHealth").GetValue<float>();
+            if (health > _lastHealth + 0.01f)
+            {
+                PendingHeal = 0f;
+            }
+
+            _lastHealth = health;
         }
 
         public AudioClip GetFireClip()

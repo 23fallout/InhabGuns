@@ -1,7 +1,8 @@
 ﻿using GhostEnums;
 using HarmonyLib;
-using UnityEngine;
 using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
 
 namespace InhabGuns
 {
@@ -39,9 +40,11 @@ namespace InhabGuns
         private bool _scanning;
 
         public float ShotSpeed = 900f;
-        public float MinSpread = 0.15f;
-        public float MaxSpread = 3.5f;
-        public float HitRadius = 0.9f;
+        public float MinSpread = 0.4f;
+        public float MaxSpread = 2f;
+        public float HitRadius = .8f;
+        public float StillSpeed = 0.5f;
+        public float StillSpreadScale = 0.7f;
 
         private Vector3 _playerLocalPos;
         private Vector3 _playerLocalVel;
@@ -84,7 +87,18 @@ namespace InhabGuns
         private bool _wasConfirmed;
         private bool _searching;
 
+        public float MinReaction = 0.15f;
+        public float MaxReaction = 0.5f;
+        public float VelocityWindow = 0.15f;
+
         private static readonly RaycastHit[] _hits = new RaycastHit[16];
+
+        private readonly List<PlayerSample> _history = new List<PlayerSample>();
+
+
+
+
+
 
         public bool HelpOnCooldown
         {
@@ -315,9 +329,16 @@ namespace InhabGuns
             Vector3 playerWorld = Locator.GetPlayerBody().transform.position;
             float distance = Vector3.Distance(transform.position, playerWorld);
             float travelTime = distance / ShotSpeed;
+            bool still;
+            Vector3 predicted = PredictAim(distance, travelTime, out still);
             float spread = Mathf.Lerp(MinSpread, MaxSpread, Mathf.Clamp01(distance / MaxRange));
+            if (still)
+            {
+                spread *= StillSpreadScale;
+            }
+
             Vector3 error = Random.onUnitSphere * (Random.value * spread);
-            Vector3 aimLocal = _playerLocalPos + _playerLocalVel * travelTime + error;
+            Vector3 aimLocal = predicted + error;
 
             Vector3 muzzle = _controller.GetDreamLanternController().GetLightPosition();
             Vector3 aimWorld = _controller.LocalToWorldPosition(aimLocal);
@@ -340,8 +361,12 @@ namespace InhabGuns
 
             Vector3 cameraPosition = Locator.GetPlayerCamera().transform.position;
 
-            if (Vector3.Distance(currentLocal, aimLocal) > HitRadius || _sensors.CheckPositionOccluded(cameraPosition))
+            float offset = Vector3.Distance(currentLocal, aimLocal);
+            bool occluded = _sensors.CheckPositionOccluded(cameraPosition);
+
+            if (offset > HitRadius || occluded)
             {
+                InhabGuns.Instance.ModHelper.Console.WriteLine("miss: offset " + offset.ToString("F2") + ", occluded " + occluded + ", range " + Vector3.Distance(transform.position, playerWorld).ToString("F0"));
                 yield break;
             }
 
@@ -356,37 +381,38 @@ namespace InhabGuns
                 return;
             }
 
+            float damage = 100f * DamagePercent;
             Traverse healthField = Traverse.Create(resources).Field("_currentHealth");
             float before = healthField.GetValue<float>();
-            bool damaged = resources.ApplyInstantDamage(100f * DamagePercent, InstantDamageType.Impact);
+            resources.ApplyInstantDamage(damage, InstantDamageType.Impact);
             float after = healthField.GetValue<float>();
 
-            if (!damaged)
-            {
-                return;
-            }
+            InhabGuns.PendingHeal += damage;
+            InhabGuns.LastHitTime = Time.time;
+            InhabGuns.Instance.ModHelper.Console.WriteLine("hit: health " + before + " -> " + after + ", damage tally " + InhabGuns.PendingHeal);
 
-            if (after <= 0f)
+            if (after <= 0f || InhabGuns.PendingHeal >= 100f)
             {
                 InhabGuns.PendingHeal = 0f;
                 Locator.GetDeathManager().KillPlayer(DeathType.Impact);
-                return;
             }
-
-            InhabGuns.PendingHeal += before - after;
-            InhabGuns.LastHitTime = Time.time;
         }
 
         private void SamplePlayer()
         {
             Vector3 local = _controller.WorldToLocalPosition(Locator.GetPlayerBody().transform.position);
-            if (_hasPlayerSample && Time.deltaTime > 0f)
-            {
-                Vector3 velocity = (local - _playerLocalPos) / Time.deltaTime;
-                _playerLocalVel = Vector3.Lerp(_playerLocalVel, velocity, 0.2f);
-            }
             _playerLocalPos = local;
             _hasPlayerSample = true;
+
+            PlayerSample sample = new PlayerSample();
+            sample.Stamp = Time.time;
+            sample.LocalPos = local;
+            _history.Add(sample);
+
+            while (_history.Count > 0 && Time.time - _history[0].Stamp > 2f)
+            {
+                _history.RemoveAt(0);
+            }
         }
 
 
@@ -429,6 +455,12 @@ namespace InhabGuns
             float angle = _searching ? SearchAngle : ScanAngle;
             float target = shouldScan ? Mathf.Sin(Time.time * ScanSpeed + _scanPhase) * angle : 0f;
             ScanYaw = Mathf.MoveTowards(ScanYaw, target, ScanTurnRate * Time.deltaTime);
+        }
+
+        private struct PlayerSample
+        {
+            public float Stamp;
+            public Vector3 LocalPos;
         }
 
         private void UpdateDetection()
@@ -739,6 +771,40 @@ namespace InhabGuns
 
             _inBeam = Locator.GetPlayerCamera() != null && PlayerInBeam();
             UpdateBeamVisuals(_scanning, _aiming);
+        }
+
+        private Vector3 SampleAt(float time)
+        {
+            for (int i = _history.Count - 1; i >= 0; i--)
+            {
+                if (_history[i].Stamp <= time)
+                {
+                    return _history[i].LocalPos;
+                }
+            }
+
+            return _history.Count > 0 ? _history[0].LocalPos : _playerLocalPos;
+        }
+
+        private Vector3 PredictAim(float distance, float travelTime, out bool still)
+        {
+            Vector3 nowPos = _playerLocalPos;
+            Vector3 recentPos = SampleAt(Time.time - VelocityWindow);
+            float currentSpeed = (nowPos - recentPos).magnitude / VelocityWindow;
+
+            float reaction = Mathf.Lerp(MinReaction, MaxReaction, Mathf.Clamp01(distance / MaxRange));
+            float observedAt = Time.time - reaction;
+            Vector3 observedPos = SampleAt(observedAt);
+            Vector3 earlierPos = SampleAt(observedAt - VelocityWindow);
+            Vector3 velocity = (observedPos - earlierPos) / VelocityWindow;
+
+            still = currentSpeed < StillSpeed && velocity.magnitude < StillSpeed;
+            if (still)
+            {
+                return nowPos;
+            }
+
+            return observedPos + velocity * (reaction + travelTime);
         }
     }
 }
