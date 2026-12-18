@@ -1,2 +1,2 @@
-# InhabGuns
+# Hunter Ghosts
 They got guns now
