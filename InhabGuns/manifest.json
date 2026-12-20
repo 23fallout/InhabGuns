@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/ow-mods/owml/master/schemas/manifest_schema.json",
   "filename": "InhabGuns.dll",
   "author": "23fallout",
-  "name": "InhabGuns",
+  "name": "The Better They Aim",
   "uniqueName": "23fallout.InhabGuns",
   "version": "1.0.1",
   "owmlVersion": "2.15.1",

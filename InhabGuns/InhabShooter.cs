@@ -61,7 +61,6 @@ namespace InhabGuns
         public float SpotRange = 4f;
         public float SpotIntensity = 3f;
         public float RayAlpha = 0.07f;
-        private float _nextDebugTime;
 
         private float _lastCallTime = -999f;
         private float _lastHelpTime = -999f;
@@ -94,7 +93,9 @@ namespace InhabGuns
         private static readonly RaycastHit[] _hits = new RaycastHit[16];
 
         private readonly List<PlayerSample> _history = new List<PlayerSample>();
-
+        private static readonly HashSet<string> HoldUntilDeployed = new HashSet<string> { "Hornet", "Zote", "FalseKnight", "Nosk" };
+        private static GhostZone2Director _zone2Director;
+        private static float _nextDirectorSearch;
 
 
 
@@ -141,6 +142,7 @@ namespace InhabGuns
 
             SamplePlayer();
 
+         
             UpdateDetection();
 
             if (_brain.GetCurrentActionName() == GhostAction.Name.CallForHelp)
@@ -217,6 +219,8 @@ namespace InhabGuns
             }
         }
 
+      
+
         private void StartAiming()
         {
             _aiming = true;
@@ -255,7 +259,6 @@ namespace InhabGuns
             }
 
             _lastLoggedAction = current;
-            InhabGuns.Instance.ModHelper.Console.WriteLine(_brain.ghostName + " sees you, action: " + current);
         }
 
         private bool CanSeePlayer()
@@ -366,7 +369,6 @@ namespace InhabGuns
 
             if (offset > HitRadius || occluded)
             {
-                InhabGuns.Instance.ModHelper.Console.WriteLine("miss: offset " + offset.ToString("F2") + ", occluded " + occluded + ", range " + Vector3.Distance(transform.position, playerWorld).ToString("F0"));
                 yield break;
             }
 
@@ -389,7 +391,6 @@ namespace InhabGuns
 
             InhabGuns.PendingHeal += damage;
             InhabGuns.LastHitTime = Time.time;
-            InhabGuns.Instance.ModHelper.Console.WriteLine("hit: health " + before + " -> " + after + ", damage tally " + InhabGuns.PendingHeal);
 
             if (after <= 0f || InhabGuns.PendingHeal >= 100f)
             {
@@ -415,6 +416,22 @@ namespace InhabGuns
             }
         }
 
+        private static bool Zone2LightsOut()
+        {
+            if (_zone2Director == null && Time.time >= _nextDirectorSearch)
+            {
+                _nextDirectorSearch = Time.time + 2f;
+                _zone2Director = UnityEngine.Object.FindObjectOfType<GhostZone2Director>();
+            }
+
+            if (_zone2Director == null)
+            {
+                return false;
+            }
+
+            return Traverse.Create(_zone2Director).Field("_lightsProjectorExtinguished").GetValue<bool>();
+        }
+
 
 
         private void UpdateScanning()
@@ -426,9 +443,10 @@ namespace InhabGuns
                 _lastMovingTime = Time.time;
             }
 
+            bool holdLight = HoldUntilDeployed.Contains(_brain.ghostName.ToString()) && !Zone2LightsOut();
             bool recentlyMoving = Time.time - _lastMovingTime < ScanLingerTime;
-            bool hunting = _brain.GetThreatAwareness() >= GhostData.ThreatAwareness.SomeoneIsInHere;
-            bool walking = recentlyMoving && (action == GhostAction.Name.PartyPath || action == GhostAction.Name.Guard);
+            bool hunting = _brain.GetThreatAwareness() >= GhostData.ThreatAwareness.SomeoneIsInHere && !holdLight;
+            bool walking = recentlyMoving && (action == GhostAction.Name.PartyPath || action == GhostAction.Name.Guard) && !holdLight;
             bool patrolScan = !IsAlert && !_aiming && (walking || hunting);
             bool shouldScan = patrolScan || (_searching && !_aiming);
 
@@ -617,6 +635,7 @@ namespace InhabGuns
             _ray.enabled = false;
         }
 
+     
         private bool FindBeamHit(Vector3 origin, Vector3 direction, float distance, out RaycastHit best)
         {
             int count = Physics.RaycastNonAlloc(origin, direction, _hits, distance, OWLayerMask.physicalMask, QueryTriggerInteraction.Ignore);
